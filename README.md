@@ -1,80 +1,163 @@
-# Wix App Copilot Scaffold
+# Wix MCP Server For Prompt-To-Site Creation
 
-This repository now contains a minimal React + Node scaffold for a Wix-connected chatbot that uses OpenAI and the supported Wix auth model for third-party apps.
+This repository is now structured as a backend-first MCP server instead of a browser chatbot scaffold.
 
-## What this scaffold does
+The previous business logic was built around Wix app-instance OAuth for installed third-party apps. That is the wrong center of gravity for your goal here. A server that helps an AI client create Wix websites from prompts needs to:
 
-- Uses a `client/` React app for the chat UI and Wix connection status.
-- Uses a `server/` Node API for Wix app-instance OAuth token exchange and OpenAI chat requests.
-- Ignores `WIX_API_KEY` entirely. It is not used anywhere in this codebase.
-- Stores Wix `instanceId` records locally for development and verifies them by exchanging an app access token against Wix.
-- Keeps the chatbot honest about execution: it can plan site-generation work, but it does not claim to have changed a site unless a concrete Wix API action has been implemented.
+- expose MCP tools instead of a React chat UI
+- plan site creation from a natural-language prompt
+- call Wix's `Create Project` API with the correct auth model
+- stay explicit about the gap between "create a new site shell from a template" and "fully author every page from the prompt"
 
-## Important auth model
+## What Changed
 
-For a third-party Wix app like this one, the supported flow is:
+- `server/src/index.js` now starts a stdio MCP server.
+- The server exposes tools for:
+  - inspecting auth state
+  - listing supported Wix templates
+  - listing Wix app IDs
+  - planning a site from a prompt
+  - calling Wix APIs directly
+  - creating a Wix project from template + app IDs
+  - planning and creating a Wix project from a prompt in one step
+- The old `instanceId` store, install-webhook flow, and app-instance token exchange have been removed from the runtime path.
 
-1. The user installs your app into their Wix site or dashboard.
-2. Wix gives your backend the app instance context.
-3. Your backend exchanges `client_id + client_secret + instance_id` for an app access token.
-4. Your app performs site-scoped actions with that token.
+## Auth Model
 
-This scaffold assumes that install flow. It does **not** implement a generic public "Login with Wix account" button, because that is not the primary site-management auth path described in Wix's third-party app docs.
+This repo now separates Wix auth into the two modes that actually matter for this use case:
 
-## Current limitation
+1. `WIX_CREATE_PROJECT_BEARER_TOKEN`
 
-I did not find a public Wix developer API for one-shot "generate an entire website" from a prompt. The scaffold therefore stops at:
+Used for `Create Project` and other bearer-token Wix API calls.
 
-- real Wix app-instance token verification
-- OpenAI-powered planning chat
-- a server abstraction where concrete Wix write actions can be added later
+Important: per Wix's current docs, `Create Project` requires Wix app or Wix user identity. This server does not try to mint that token for you. It expects you to provide a valid bearer token through the environment.
 
-If you want actual site mutations next, the next step is to pick the exact Wix surfaces you want the chatbot to control, for example CMS collections, blog content, store catalog data, or specific site settings, then wire those APIs into `server/src/lib/wix-api.js`.
+2. `WIX_API_KEY`
 
-## Local development
+Used for generic admin API calls to Wix endpoints that support API key auth. When the target API expects account or site scoping, the server also sends `wix-account-id` or `wix-site-id`.
 
-1. Copy `.env.example` to `.env` if needed and fill the Wix/OpenAI values.
-2. Install dependencies:
+Important: the server does not assume that an API key can create projects. `wix_create_project` always uses bearer-token auth because that is what Wix documents for that endpoint.
+
+## What "Create Website From Prompt" Means Here
+
+The Wix `Create Project` flow can create a starter project from:
+
+- a project type, currently `WIX`
+- an official template ID
+- optional first-party app IDs to preinstall
+
+That means this server can reliably do the following:
+
+- read a prompt
+- infer a business type, goals, pages, style, template, and app set
+- produce a concrete `Create Project` payload
+- call Wix to create the starter site when `confirmCreate=true` and `dryRun=false`
+
+It does not claim to do this automatically:
+
+- write every final section, page, SEO field, image, and block layout from the prompt
+- fully recreate the behavior of the official Wix MCP server
+
+Those deeper mutations would need additional Wix APIs or editor automation after project creation.
+
+## Available Tools
+
+- `wix_auth_status`
+- `wix_list_templates`
+- `wix_list_apps`
+- `wix_plan_site`
+- `wix_call_api`
+- `wix_create_project`
+- `wix_create_site_from_prompt`
+
+`wix_create_project` and `wix_create_site_from_prompt` are safe by default. They stay in dry-run mode unless both of these are true:
+
+- `dryRun=false`
+- `confirmCreate=true`
+
+`wix_call_api` also blocks mutating requests unless `confirmWrite=true`.
+
+## Environment
+
+Copy `.env.example` to `.env` and fill what you need.
+
+Minimum useful setup for planning only:
+
+```bash
+OPENAI_API_KEY=...
+```
+
+To create Wix projects:
+
+```bash
+OPENAI_API_KEY=...
+WIX_CREATE_PROJECT_BEARER_TOKEN=...
+```
+
+To call admin APIs that support API key auth:
+
+```bash
+WIX_API_KEY=...
+WIX_ACCOUNT_ID=...
+```
+
+## Run
+
+Install dependencies:
 
 ```bash
 npm install
 ```
 
-3. Start the backend:
+Start the MCP server:
 
 ```bash
-npm run dev:server
+npm run dev:mcp
 ```
 
-4. Start the client in another terminal:
+Or:
 
 ```bash
-npm run dev:client
+npm run start:mcp
 ```
 
-## Local testing workflow
+## Example MCP Flow
 
-Until you wire the real Wix installation webhook, use the UI or API to attach an `instanceId` that already belongs to an installed app instance, then click `Verify token`. That performs a real token exchange against Wix and proves the backend can act on that site instance.
+1. Call `wix_plan_site` with:
 
-## Key endpoints
+```json
+{
+  "prompt": "Create a clean consulting-services Wix site with a homepage, services section, about section, lead capture form, and concise SEO copy."
+}
+```
 
-- `GET /api/health`
-- `GET /api/wix/instances`
-- `POST /api/wix/instances`
-- `POST /api/wix/instances/:instanceId/verify`
-- `POST /api/wix/webhooks/app-instance-installed`
-- `POST /api/chat`
+2. Review the suggested template, app IDs, and payload.
 
-## Where to extend it
+3. Call `wix_create_site_from_prompt` with:
 
-- Add real Wix write operations in `server/src/lib/wix-api.js`
-- Replace the local JSON instance store with a database
-- Verify Wix webhook signatures before trusting incoming install payloads
-- Embed the client inside a Wix dashboard page and forward user-auth context if you need permission-aware actions on behalf of the current Wix user
+```json
+{
+  "prompt": "Create a clean consulting-services Wix site with a homepage, services section, about section, lead capture form, and concise SEO copy.",
+  "dryRun": false,
+  "confirmCreate": true
+}
+```
 
-## Sources used for this scaffold
+If `WIX_CREATE_PROJECT_BEARER_TOKEN` is configured and valid, the server will send a real `POST /funnel/projects/v1/create` call to Wix.
 
-- Wix OAuth for app instances: <https://dev.wix.com/docs/build-apps/develop-your-app/access/authentication/authenticate-using-oauth>
-- Wix authentication overview: <https://dev.wix.com/docs/build-apps/develop-your-app/access/authentication/about-authentication>
-- Wix self-hosted app guidance: <https://dev.wix.com/docs/api-reference/articles/platform-overview/about-self-hosted-apps>
-- OpenAI Responses API guidance: <https://platform.openai.com/docs/guides/migrate-to-responses>
+## Notes
+
+- The `client/` folder is left in the repo, but it is no longer the primary integration path.
+- The planner uses OpenAI when configured and falls back to heuristics otherwise.
+- Template IDs and Wix app IDs are curated from current Wix docs so the planner has stable choices for project creation.
+
+## References
+
+- [Wix MCP server overview](https://www.wix.com/studio/developers/mcp-server)
+- [Wix headless authentication overview](https://dev.wix.com/docs/go-headless/develop-your-project/self-managed-headless/authentication/about-authentication)
+- [Wix OAuth authentication overview](https://dev.wix.com/docs/go-headless/develop-your-project/self-managed-headless/authentication/oauth/about-oauth-authentication)
+- [Create a client for Wix OAuth](https://dev.wix.com/docs/go-headless/develop-your-project/self-managed-headless/authentication/oauth/create-a-client-for-authentication-with-oauth)
+- [Make REST API calls using Wix OAuth](https://dev.wix.com/docs/go-headless/develop-your-project/self-managed-headless/authentication/oauth/make-rest-api-calls-using-oauth)
+- [Create Project API reference](https://dev.wix.com/docs/api-reference/account-level/sites/projects/create-project)
+- [Wix project sample flows](https://dev.wix.com/docs/api-reference/account-level/sites/projects/sample-flows)
+- [Wix site template IDs](https://dev.wix.com/docs/api-reference/account-level/sites/projects/site-template-ids)
