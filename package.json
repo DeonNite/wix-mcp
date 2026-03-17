@@ -1,0 +1,14 @@
+{
+  "name": "wix-mcp-chatbot",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev:client": "npm --workspace client run dev",
+    "dev:server": "npm --workspace server run dev",
+    "build:client": "npm --workspace client run build"
+  }
+}
+
